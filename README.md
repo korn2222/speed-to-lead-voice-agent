@@ -10,6 +10,11 @@ This repo holds the anonymised n8n side of the system, built for a UK education 
 
 Listen: [docs/sample-call.mp3](docs/sample-call.mp3) (1:30, a test call; the lead is a tester, not a real person).
 
+
+https://github.com/user-attachments/assets/ac661816-a494-41fe-bbc4-12da9633e781
+
+
+
 The agent greets the lead by name and asks three qualifying questions: current education, when they want to start university, and how they plan to pay tuition. It repeats each answer back, checks the consultant's calendar live, books a free 20-minute consultation for the time the lead picks, and says the confirmation will come by SMS and email.
 
 ## Agent prompt
