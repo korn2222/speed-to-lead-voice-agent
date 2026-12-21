@@ -1,0 +1,870 @@
+{
+  "name": "Voice agent | 2 Booking tools",
+  "nodes": [
+    {
+      "id": "00000014-0000-4000-8000-000000000000",
+      "name": "Retell function call",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-agent/booking",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "00000015-0000-4000-8000-000000000000",
+      "name": "Verify Retell signature",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_VERIFY_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "00000016-0000-4000-8000-000000000000",
+      "name": "Signed by Retell?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "00000017-0000-4000-8000-000000000000",
+      "name": "Reject: 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        600,
+        200
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "Unauthorized",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "00000018-0000-4000-8000-000000000000",
+      "name": "Find consultant by agent",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        780,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_DATA_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "retell_agent_id",
+              "condition": "eq",
+              "keyValue": "={{ $json.body.call?.agent_id ?? \"\" }}"
+            }
+          ]
+        },
+        "limit": 1
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "00000019-0000-4000-8000-000000000000",
+      "name": "Parse request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// One booking endpoint for every consultant: the Retell agent on the call decides whose calendar to use.\nconst ZONE = 'Europe/London';\nconst SEARCH_DAYS = 7; // look for alternative slots this many days either side\n\nconst body = $('Signed by Retell?').first().json.body || {};\nconst consultant = $input.first().json || {};\nconst call = body.call || {};\nconst lead = call.retell_llm_dynamic_variables || {};\n// \"checkAvailbility\" is the name the live agents were set up with; both spellings work.\nconst action = { checkAvailability: 'check', checkAvailbility: 'check', bookAppointment: 'book' }[body.name];\n\nconst base = {\n  consultant: consultant.display_name || '',\n  eventTypeId: consultant.cal_event_type_id,\n  name: lead.name || '',\n  email: String(lead.email || '').trim(), // always set: the CRM starts every call with the lead's email\n};\n\nfunction spoken(dt) {\n  return dt.toFormat('ccc d') + ' at ' + dt.toFormat('h:mm') + dt.toFormat('a').toLowerCase();\n}\n\nfunction reply(text, alert) {\n  return [{ json: { ...base, route: 'reply', reply: text, alert: alert || '' } }];\n}\n\nif (!consultant.retell_agent_id) {\n  return reply(\n    'I cannot open the calendar right now. Tell the lead their consultant will call back to agree a time.',\n    'Unknown Retell agent ' + (call.agent_id || '(none)') + ': add it to the voice_agent_consultants table.'\n  );\n}\nif (!action) {\n  return reply('That function is not available. Carry on with the call without it.', 'Unknown function: ' + body.name);\n}\n\n// The model sends London clock time, often with a wrong offset (Z or none). Keep the clock digits, drop\n// the offset, and let Luxon apply the London offset that is valid on the requested date (GMT or BST).\nconst raw = String((body.args && body.args.preferredDateTime) || '');\nconst parts = raw.match(/^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2})/);\nconst start = parts ? DateTime.fromISO(parts[1] + 'T' + parts[2], { zone: ZONE }) : null;\nconst now = DateTime.now().setZone(ZONE);\n\nif (!start || !start.isValid) {\n  return reply('I did not catch a date and time. Ask the lead which day and time suit them.');\n}\nif (start <= now) {\n  return reply('The lead asked for a time in the past. Ask which future day and time suit them.');\n}\n\nreturn [{\n  json: {\n    ...base,\n    route: action,\n    start: start.toISO({ suppressMilliseconds: true }),       // London time with offset, e.g. 2027-03-31T10:00:00+01:00\n    startUtc: start.toUTC().toISO({ suppressMilliseconds: true }),\n    spoken: spoken(start),\n    searchFrom: DateTime.max(now, start.minus({ days: SEARCH_DAYS })).toISO({ suppressMilliseconds: true }),\n    searchTo: start.plus({ days: SEARCH_DAYS }).toISO({ suppressMilliseconds: true }),\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "00000020-0000-4000-8000-000000000000",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1220,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "outputKey": "check availability",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "check"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "book",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "book"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "reply only",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "rightValue": "reply"
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000021-0000-4000-8000-000000000000",
+      "name": "Cal.com: free slots ±7 days",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1480,
+        -280
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.cal.com/v2/slots",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "start",
+              "value": "={{ $json.searchFrom }}"
+            },
+            {
+              "name": "end",
+              "value": "={{ $json.searchTo }}"
+            },
+            {
+              "name": "eventTypeId",
+              "value": "={{ $json.eventTypeId }}"
+            },
+            {
+              "name": "timeZone",
+              "value": "Europe/London"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "cal-api-version",
+              "value": "2024-09-04"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cal.com API"
+        }
+      },
+      "retryOnFail": true
+    },
+    {
+      "id": "00000022-0000-4000-8000-000000000000",
+      "name": "Availability reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1720,
+        -280
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Free if Cal.com has a slot that starts exactly at the requested time; otherwise offer the 2 closest.\nconst ZONE = 'Europe/London';\nconst req = $('Parse request').first().json;\nconst days = $input.first().json.data || {};\nconst wanted = DateTime.fromISO(req.start).toMillis();\n\nconst spoken = (dt) => dt.toFormat('ccc d') + ' at ' + dt.toFormat('h:mm') + dt.toFormat('a').toLowerCase();\nconst slots = Object.values(days)\n  .flat()\n  .map((slot) => DateTime.fromISO(slot.start, { zone: ZONE }))\n  .filter((slot) => slot.isValid);\n\nif (slots.some((slot) => slot.toMillis() === wanted)) {\n  return [{ json: { reply: 'The time you requested is available: ' + req.spoken + '.' } }];\n}\n\nconst closest = slots\n  .sort((a, b) => Math.abs(a.toMillis() - wanted) - Math.abs(b.toMillis() - wanted))\n  .slice(0, 2)\n  .sort((a, b) => a.toMillis() - b.toMillis())\n  .map(spoken);\n\nif (closest.length === 0) {\n  return [{ json: { reply: 'There are no free times within a week of ' + req.spoken + '. Ask the lead for another week.' } }];\n}\nreturn [{\n  json: {\n    reply: 'The time you requested is unavailable. Our closest times to your preferred time are ' +\n      closest.join(' and ') + '. Which one works the best for you?',\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "00000023-0000-4000-8000-000000000000",
+      "name": "Cal.com: lead's upcoming bookings",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1480,
+        80
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.cal.com/v2/bookings",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "upcoming"
+            },
+            {
+              "name": "attendeeEmail",
+              "value": "={{ $json.email }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "cal-api-version",
+              "value": "2024-08-13"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cal.com API"
+        }
+      },
+      "retryOnFail": true
+    },
+    {
+      "id": "00000024-0000-4000-8000-000000000000",
+      "name": "Already booked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1700,
+        80
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ ($json.data || []).length }}",
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              },
+              "rightValue": 0
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "00000025-0000-4000-8000-000000000000",
+      "name": "Cal.com: reschedule booking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.cal.com/v2/bookings/{{ $json.data[0].uid }}/reschedule",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "cal-api-version",
+              "value": "2024-08-13"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ start: $(\"Parse request\").item.json.startUtc }) }}",
+        "options": {}
+      },
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cal.com API"
+        }
+      }
+    },
+    {
+      "id": "00000026-0000-4000-8000-000000000000",
+      "name": "Cal.com: create booking",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1920,
+        180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.cal.com/v2/bookings",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "cal-api-version",
+              "value": "2024-08-13"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ start: $(\"Parse request\").item.json.startUtc, eventTypeId: Number($(\"Parse request\").item.json.eventTypeId), attendee: { name: $(\"Parse request\").item.json.name || \"Lead\", email: $(\"Parse request\").item.json.email, timeZone: \"Europe/London\", language: \"en\" } }) }}",
+        "options": {}
+      },
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Cal.com API"
+        }
+      }
+    },
+    {
+      "id": "00000027-0000-4000-8000-000000000000",
+      "name": "Booking reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        80
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const req = $('Parse request').first().json;\nconst result = $input.first().json;\nconst rescheduled = $('Cal.com: reschedule booking').isExecuted;\n\nif (result.status !== 'success') {\n  return [{ json: { reply: 'The appointment has not been booked for ' + req.spoken + '. Offer the lead another time.' } }];\n}\n\nconst date = DateTime.fromISO(req.start, { zone: 'Europe/London' }).toFormat('dd.MM.yyyy HH:mm');\nreturn [{\n  json: {\n    reply: rescheduled\n      ? 'The appointment has been rescheduled to ' + req.spoken + '.'\n      : 'The appointment has been booked for ' + req.spoken + '.',\n    alert: (rescheduled ? 'Rebooked!' : 'Booking!') +\n      '\\n\\n- Consultant: ' + req.consultant +\n      '\\n- Lead: ' + req.name +\n      '\\n- Date: ' + date + ' (London)',\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "00000028-0000-4000-8000-000000000000",
+      "name": "Calendar error reply",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2160,
+        -280
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "reply",
+              "name": "reply",
+              "type": "string",
+              "value": "=There was a problem with the calendar for {{ $(\"Parse request\").item.json.spoken }}. Tell the lead their consultant will confirm the time."
+            },
+            {
+              "id": "alert",
+              "name": "alert",
+              "type": "string",
+              "value": "=Calendar error ({{ $(\"Parse request\").item.json.consultant }}): {{ JSON.stringify($json.error ?? $json).slice(0, 300) }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000029-0000-4000-8000-000000000000",
+      "name": "Reply to agent",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        2460,
+        0
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.reply }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "00000030-0000-4000-8000-000000000000",
+      "name": "Alert to send?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2680,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.alert ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "00000031-0000-4000-8000-000000000000",
+      "name": "Telegram alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2900,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.alert.replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\") }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "name": "Telegram bot"
+        }
+      }
+    },
+    {
+      "id": "00000032-0000-4000-8000-000000000000",
+      "name": "Note: security",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -160
+      ],
+      "parameters": {
+        "content": "## 1 · Only signed requests\nRetell signs every request (HMAC-SHA256 of the raw body + timestamp). The shared sub-workflow checks it. Anything else gets **401**.",
+        "width": 780,
+        "height": 500,
+        "color": 3
+      }
+    },
+    {
+      "id": "00000033-0000-4000-8000-000000000000",
+      "name": "Note: consultant and time",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        720,
+        -160
+      ],
+      "parameters": {
+        "content": "## 2 · Whose calendar, what time\nThe calling agent's id picks the consultant from a data table. **Luxon** reads the requested time as London clock time, GMT or BST by date.",
+        "width": 660,
+        "height": 340,
+        "color": 5
+      }
+    },
+    {
+      "id": "00000034-0000-4000-8000-000000000000",
+      "name": "Note: availability",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1420,
+        -440
+      ],
+      "parameters": {
+        "content": "## 3 · Check availability\nOne Cal.com call for ±7 days. Free if a slot starts at that exact time; otherwise the 2 closest, read out in London time.",
+        "width": 960,
+        "height": 320,
+        "color": 6
+      }
+    },
+    {
+      "id": "00000035-0000-4000-8000-000000000000",
+      "name": "Note: booking",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1420,
+        -80
+      ],
+      "parameters": {
+        "content": "## 4 · Book or reschedule\nA lead with an upcoming booking is moved, never double-booked. Cal.com errors go to one error reply.",
+        "width": 960,
+        "height": 420,
+        "color": 4
+      }
+    },
+    {
+      "id": "00000036-0000-4000-8000-000000000000",
+      "name": "Note: reply",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        -160
+      ],
+      "parameters": {
+        "content": "## 5 · Answer the agent, then alert\nThe agent gets one sentence to say. Bookings and problems go to Telegram after the reply, so the lead never waits for it.",
+        "width": 700,
+        "height": 340,
+        "color": 7
+      }
+    }
+  ],
+  "connections": {
+    "Retell function call": {
+      "main": [
+        [
+          {
+            "node": "Verify Retell signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Retell signature": {
+      "main": [
+        [
+          {
+            "node": "Signed by Retell?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signed by Retell?": {
+      "main": [
+        [
+          {
+            "node": "Find consultant by agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject: 401",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find consultant by agent": {
+      "main": [
+        [
+          {
+            "node": "Parse request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse request": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Cal.com: free slots ±7 days",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cal.com: lead's upcoming bookings",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply to agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cal.com: free slots ±7 days": {
+      "main": [
+        [
+          {
+            "node": "Availability reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calendar error reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Availability reply": {
+      "main": [
+        [
+          {
+            "node": "Reply to agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cal.com: lead's upcoming bookings": {
+      "main": [
+        [
+          {
+            "node": "Already booked?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calendar error reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already booked?": {
+      "main": [
+        [
+          {
+            "node": "Cal.com: reschedule booking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cal.com: create booking",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cal.com: reschedule booking": {
+      "main": [
+        [
+          {
+            "node": "Booking reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calendar error reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cal.com: create booking": {
+      "main": [
+        [
+          {
+            "node": "Booking reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Calendar error reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Booking reply": {
+      "main": [
+        [
+          {
+            "node": "Reply to agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calendar error reply": {
+      "main": [
+        [
+          {
+            "node": "Reply to agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply to agent": {
+      "main": [
+        [
+          {
+            "node": "Alert to send?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert to send?": {
+      "main": [
+        [
+          {
+            "node": "Telegram alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/London"
+  },
+  "pinData": {}
+}

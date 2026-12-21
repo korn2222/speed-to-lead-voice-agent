@@ -1,0 +1,335 @@
+{
+  "name": "Voice agent | 1 Start call",
+  "nodes": [
+    {
+      "id": "00000004-0000-4000-8000-000000000000",
+      "name": "New lead from CRM",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-agent/start-call",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "CRM webhook secret"
+        }
+      }
+    },
+    {
+      "id": "00000005-0000-4000-8000-000000000000",
+      "name": "Normalise lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// The CRM sends the lead and the consultant it is assigned to. Retell needs an E.164 number.\nconst body = $input.first().json.body || {};\nconst rawPhone = String((body.customData && body.customData.phone) || body.phone || '').replace(/[^0-9+]/g, '');\n\nfunction toE164(n) {\n  if (/^[+][0-9]{8,15}$/.test(n)) return n;                  // already international\n  if (/^00[0-9]{8,15}$/.test(n)) return '+' + n.slice(2);     // 0044...\n  if (/^07[0-9]{9}$/.test(n)) return '+44' + n.slice(1);      // UK mobile, local format\n  if (/^447[0-9]{9}$/.test(n)) return '+' + n;                // UK mobile without +\n  if (/^7[0-9]{9}$/.test(n)) return '+44' + n;                // UK mobile without the leading 0\n  return '';                                                  // not callable\n}\n\nreturn [{\n  json: {\n    name: body.full_name || '',\n    email: body.email || '',\n    contactId: body.contact_id || '',\n    consultant: String(body.consultant || '').trim().toLowerCase(),\n    rawPhone,\n    phone: toE164(rawPhone),\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "00000006-0000-4000-8000-000000000000",
+      "name": "Find consultant",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_DATA_TABLE_ID"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "consultant",
+              "condition": "eq",
+              "keyValue": "={{ $json.consultant }}"
+            }
+          ]
+        },
+        "limit": 1
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "00000007-0000-4000-8000-000000000000",
+      "name": "Ready to call?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.retell_agent_id ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            },
+            {
+              "leftValue": "={{ $(\"Normalise lead\").item.json.phone }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "00000008-0000-4000-8000-000000000000",
+      "name": "Retell: call the lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.retellai.com/v2/create-phone-call",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ from_number: $json.from_number, to_number: $(\"Normalise lead\").item.json.phone, override_agent_id: $json.retell_agent_id, idempotency_key: (\"lead_\" + ($(\"Normalise lead\").item.json.contactId || $(\"Normalise lead\").item.json.phone)).replace(/[^A-Za-z0-9_-]/g, \"\"), metadata: { contact_id: $(\"Normalise lead\").item.json.contactId, consultant: $json.consultant }, retell_llm_dynamic_variables: { name: $(\"Normalise lead\").item.json.name, email: $(\"Normalise lead\").item.json.email, number: $(\"Normalise lead\").item.json.phone, Id: $(\"Normalise lead\").item.json.contactId, \"current_time_Europe/London\": $now.setZone(\"Europe/London\").toFormat(\"yyyy-MM-dd HH:mm:ss\") } }) }}",
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Retell API"
+        }
+      }
+    },
+    {
+      "id": "00000009-0000-4000-8000-000000000000",
+      "name": "Alert: lead not called",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        880,
+        120
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "alert",
+              "name": "alert",
+              "type": "string",
+              "value": "=Lead not called: {{ $(\"Normalise lead\").item.json.name }}. Reason: {{ $json.retell_agent_id ? \"phone number not callable (\" + $(\"Normalise lead\").item.json.rawPhone + \")\" : \"unknown consultant \\\"\" + $(\"Normalise lead\").item.json.consultant + \"\\\"\" }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000010-0000-4000-8000-000000000000",
+      "name": "Alert: call failed",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1100,
+        -100
+      ],
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "alert",
+              "name": "alert",
+              "type": "string",
+              "value": "=Retell did not start the call for {{ $(\"Normalise lead\").item.json.name }} ({{ $(\"Find consultant\").item.json.display_name }}): {{ JSON.stringify($json.error ?? $json).slice(0, 300) }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000011-0000-4000-8000-000000000000",
+      "name": "Telegram alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.alert.replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\") }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "telegramApi": {
+          "name": "Telegram bot"
+        }
+      }
+    },
+    {
+      "id": "00000012-0000-4000-8000-000000000000",
+      "name": "Note: lead",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -160
+      ],
+      "parameters": {
+        "content": "## 1 · Authenticated lead\nThe CRM must send the shared header secret. The number becomes E.164 (07…, 447…, 7…, 00…, +…) and the consultant's agent and number come from the data table.",
+        "width": 860,
+        "height": 380,
+        "color": 5
+      }
+    },
+    {
+      "id": "00000013-0000-4000-8000-000000000000",
+      "name": "Note: call",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        820,
+        -260
+      ],
+      "parameters": {
+        "content": "## 2 · Call, or say why not\nOne Retell call per lead: the idempotency key makes retries safe. Unknown consultant, bad number or a failed call goes to Telegram.",
+        "width": 640,
+        "height": 540,
+        "color": 4
+      }
+    }
+  ],
+  "connections": {
+    "New lead from CRM": {
+      "main": [
+        [
+          {
+            "node": "Normalise lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise lead": {
+      "main": [
+        [
+          {
+            "node": "Find consultant",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find consultant": {
+      "main": [
+        [
+          {
+            "node": "Ready to call?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ready to call?": {
+      "main": [
+        [
+          {
+            "node": "Retell: call the lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert: lead not called",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retell: call the lead": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Alert: call failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert: lead not called": {
+      "main": [
+        [
+          {
+            "node": "Telegram alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert: call failed": {
+      "main": [
+        [
+          {
+            "node": "Telegram alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/London"
+  },
+  "pinData": {}
+}

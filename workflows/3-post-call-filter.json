@@ -1,0 +1,164 @@
+{
+  "name": "Voice agent | 3 Post-call filter",
+  "nodes": [
+    {
+      "id": "00000037-0000-4000-8000-000000000000",
+      "name": "Retell call event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-agent/call-events",
+        "responseMode": "onReceived",
+        "options": {
+          "rawBody": true,
+          "responseCode": {
+            "values": {
+              "responseCode": 204
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "00000038-0000-4000-8000-000000000000",
+      "name": "Verify Retell signature",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_VERIFY_WORKFLOW_ID"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "00000039-0000-4000-8000-000000000000",
+      "name": "Signed call_analyzed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "leftValue": "={{ $json.body.event }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "call_analyzed"
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "00000040-0000-4000-8000-000000000000",
+      "name": "Forward analysis to CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/hooks/YOUR_LOCATION_ID/webhook-trigger/YOUR_INBOUND_WEBHOOK_ID",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "retryOnFail": true
+    },
+    {
+      "id": "00000041-0000-4000-8000-000000000000",
+      "name": "Note: filter",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -280
+      ],
+      "parameters": {
+        "content": "## Only signed call_analyzed events reach the CRM\nRetell sends every call event here. The CRM counts each inbound webhook, so call_started, call_ended and anything unsigned stop in n8n: one CRM call per phone call.",
+        "width": 900,
+        "height": 460,
+        "color": 5
+      }
+    }
+  ],
+  "connections": {
+    "Retell call event": {
+      "main": [
+        [
+          {
+            "node": "Verify Retell signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Retell signature": {
+      "main": [
+        [
+          {
+            "node": "Signed call_analyzed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signed call_analyzed?": {
+      "main": [
+        [
+          {
+            "node": "Forward analysis to CRM",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/London"
+  },
+  "pinData": {}
+}

@@ -1,0 +1,3 @@
+consultant,display_name,retell_agent_id,from_number,cal_event_type_id
+consultant-a,Consultant A,agent_XXXXXXXXXXXXXXXXXXXXXXXXXX,+44XXXXXXXXXX,1234567
+consultant-b,Consultant B,agent_YYYYYYYYYYYYYYYYYYYYYYYYYY,+44YYYYYYYYYY,7654321

@@ -1,0 +1,16 @@
+outcome,calls
+voicemail_reached,15926
+dial_no_answer,7461
+user_hangup,6037
+agent_hangup,5096
+invalid_destination,1669
+dial_busy,1224
+inactivity,521
+telephony_provider_unavailable,169
+telephony_provider_permission_denied,86
+user_declined,49
+max_duration_reached,36
+dial_failed,9
+error_retell,7
+sip_routing_error,1
+unknown,1

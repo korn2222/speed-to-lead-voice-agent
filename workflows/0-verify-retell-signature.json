@@ -1,0 +1,67 @@
+{
+  "name": "Voice agent | 0 Verify Retell signature",
+  "nodes": [
+    {
+      "id": "00000001-0000-4000-8000-000000000000",
+      "name": "Called by a webhook workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "00000002-0000-4000-8000-000000000000",
+      "name": "Check X-Retell-Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Retell signs every request: X-Retell-Signature = \"v=<unix ms>,d=<hex HMAC-SHA256(raw body + timestamp, API key)>\".\n// Docs: https://docs.retellai.com/features/secure-webhook\n// Fails closed: any problem returns valid=false with the reason.\nconst MAX_AGE_MS = 5 * 60 * 1000; // reject replays older than 5 minutes\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst signature = String(headers['x-retell-signature'] || '');\n\n// Exact bytes Retell signed: the webhook's \"Raw Body\" option stores them as binary \"data\".\nlet rawBody = null;\ntry {\n  rawBody = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\n} catch (e) {\n  rawBody = null;\n}\n\nlet body = item.json.body;\nif ((body === undefined || typeof body === 'string') && rawBody) {\n  try { body = JSON.parse(rawBody); } catch (e) { body = {}; }\n}\n\nfunction check() {\n  let crypto;\n  try { crypto = require('crypto'); } catch (e) { return 'crypto not allowed: set NODE_FUNCTION_ALLOW_BUILTIN=crypto'; }\n  let apiKey = '';\n  try { apiKey = $env.RETELL_API_KEY || ''; } catch (e) { apiKey = ''; }\n  if (!apiKey) return 'RETELL_API_KEY is not set on the n8n server';\n  if (rawBody === null) return 'raw body missing: turn on the webhook option Raw Body';\n\n  const match = signature.match(/^v=([0-9]+),d=([0-9a-f]+)$/);\n  if (!match) return 'signature header missing or malformed';\n  if (Math.abs(Date.now() - Number(match[1])) > MAX_AGE_MS) return 'signature older than 5 minutes';\n\n  const expected = crypto.createHmac('sha256', apiKey).update(rawBody + match[1]).digest();\n  const given = Buffer.from(match[2], 'hex');\n  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return 'signature does not match';\n  return null;\n}\n\nconst reason = check();\nreturn [{ json: { valid: reason === null, reason, body: body || {} } }];\n"
+      }
+    },
+    {
+      "id": "00000003-0000-4000-8000-000000000000",
+      "name": "Note: signature",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -80,
+        -220
+      ],
+      "parameters": {
+        "content": "## Shared Retell signature check\nUsed by the booking and call-event webhooks. HMAC-SHA256 of the raw body + timestamp, 5-minute window, constant-time compare. Fails closed. Needs RETELL_API_KEY and NODE_FUNCTION_ALLOW_BUILTIN=crypto on the server.",
+        "width": 560,
+        "height": 380,
+        "color": 3
+      }
+    }
+  ],
+  "connections": {
+    "Called by a webhook workflow": {
+      "main": [
+        [
+          {
+            "node": "Check X-Retell-Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/London"
+  },
+  "pinData": {}
+}
